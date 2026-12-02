@@ -47,6 +47,33 @@ const lista = (v: unknown, max = 30) =>
 const data = (v: unknown) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? String(v) : null);
 const hora = (v: unknown) => (/^\d{2}:\d{2}(:\d{2})?$/.test(String(v ?? "")) ? String(v).slice(0, 5) : null);
 
+// Prazo de entrega padrão das captações: 5 dias úteis depois do último dia (pula fim de semana e feriados nacionais).
+const PRAZO_DIAS = 5;
+const isoD = (d: Date) => d.toISOString().slice(0, 10);
+function pascoa(y: number) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const mes = Math.floor((h + l - 7 * m + 114) / 31), dia = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(Date.UTC(y, mes - 1, dia));
+}
+function feriados(y: number) {
+  const s = new Set(["01-01", "04-21", "05-01", "09-07", "10-12", "11-02", "11-15", "11-20", "12-25"].map((x) => `${y}-${x}`));
+  const p = pascoa(y);
+  for (const n of [-48, -47, -2, 60]) s.add(isoD(new Date(p.getTime() + n * 864e5)));
+  return s;
+}
+function prazoPadrao(base: string, n = PRAZO_DIAS) {
+  const t = new Date(base + "T00:00:00Z");
+  let k = 0;
+  while (k < n) {
+    t.setUTCDate(t.getUTCDate() + 1);
+    const w = t.getUTCDay();
+    if (w && w < 6 && !feriados(t.getUTCFullYear()).has(isoD(t))) k++;
+  }
+  return isoD(t);
+}
+
 function limpar(i: Record<string, unknown>) {
   const titulo = txt(i.titulo, 200);
   const data_inicio = data(i.data_inicio);
@@ -64,7 +91,8 @@ function limpar(i: Record<string, unknown>) {
     entrada_real: hora(i.entrada_real), saida_real: hora(i.saida_real),
     local: txt(i.local, 300), objetivo: txt(i.objetivo), relatorio: txt(i.relatorio, 8000),
     deslocamento: txt(i.deslocamento, 100), distancia: txt(i.distancia, 100),
-    uniforme: !!i.uniforme, prazo_entrega: data(i.prazo_entrega),
+    uniforme: !!i.uniforme,
+    prazo_entrega: data(i.prazo_entrega) || (tipo === "captacao" ? prazoPadrao(data_fim || data_inicio) : null),
   };
 }
 
