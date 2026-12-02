@@ -9,7 +9,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 const CLIENT_ID = "256356066322-476aa8jqbm3o19838bbuob4njl62cahr.apps.googleusercontent.com";
 const CHAVE_HUB = "1jE8Z7Ew4q1O3lwe1vfJJB1acgvKWvNrSUWuV3Gd14KE";
 const ORIGENS = ["https://hub.arestagencia.com.br", "https://entregas.arestagencia.com.br", "http://localhost:8812"];
-const TIPOS = ["captacao", "evento_interno", "reuniao_online", "locacao_estudio", "outro"];
+const TIPOS = ["captacao", "reuniao_online", "locacao_estudio", "outro"];
 const STATUS = ["pre_reserva", "confirmada", "realizada", "cancelada_com_cobranca", "cancelada_sem_cobranca"];
 const PERIODOS = ["manha", "tarde", "noite"];
 const CAMPOS = "id,titulo,tipo,status,clientes,data_inicio,data_fim,hora_inicio,hora_fim,periodo,local,equipe,uniforme,objetivo,relatorio,entrada_real,saida_real,deslocamento,distancia,prazo_entrega,notion_id,criado_por,criado_em,atualizado_por,atualizado_em";
