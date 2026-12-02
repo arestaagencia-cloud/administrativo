@@ -4,6 +4,8 @@
 // POST { acao: "listar" } -> tudo que a página precisa (categorias, bancos, lançamentos, reservas, contas fixas)
 // POST { acao: "salvar_lanc", item } | { acao: "apagar_lanc", id } | { acao: "restaurar_lanc", id }
 // POST { acao: "salvar_mov", item } | { acao: "apagar_mov", id }
+// POST { acao: "importar_previa", linhas } | { acao: "importar", linhas, escolhas }: extrato CSV do Nubank (só quem tem
+//   area 'financeiro_importar' em acessos). As regras de categoria ficam na tabela privada fin_regras (nunca no código).
 // POST { acao: "salvar_categoria", item } | { acao: "salvar_fixa", item } | { acao: "marcar_fixa", fixa_id, competencia, feito }
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -42,6 +44,74 @@ async function quemE(token: string, db: any) {
   const { data } = await db.from("acessos").select("nivel").eq("email", email).eq("area", "financeiro").maybeSingle();
   if (!data) return { email, nome: u.displayName || "", nivel: null };
   return { email, nome: u.displayName || "", nivel: data.nivel as string };
+}
+
+// ---------- importação do extrato (Nubank: Data, Valor, Identificador, Descrição) ----------
+type Linha = { data: string; valor: number; id: string; descricao: string };
+// descrição curta: sem CPF/CNPJ, banco, agência e conta
+function curta(d: string) {
+  return d.replace(/ - (•|\d{2}\.\d{3}|[0-9.]{8,}).*$/, "")
+    .replace("Transferência enviada pelo Pix - ", "Pix - ").replace("Transferência recebida pelo Pix - ", "Pix recebido - ")
+    .replace("Transferência Recebida - ", "Pix recebido - ").replace("Reembolso recebido pelo Pix - ", "Reembolso Pix - ").trim().slice(0, 300);
+}
+const chave = (d: string) => curta(d).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/\s+/g, " ");
+function linhasOk(v: unknown): Linha[] {
+  if (!Array.isArray(v) || !v.length) throw new Error("!O arquivo não tem lançamentos.");
+  if (v.length > 3000) throw new Error("!Arquivo grande demais (máximo 3.000 linhas).");
+  return v.map((x: any, i: number) => {
+    const data = dataOk(x?.data), valor = Math.round(Number(x?.valor) * 100) / 100, id = String(x?.id ?? "").trim(), descricao = String(x?.descricao ?? "").trim();
+    if (!data || !Number.isFinite(valor) || !valor || Math.abs(valor) >= 1e9 || !/^[\w-]{6,80}$/.test(id) || !descricao)
+      throw new Error(`!A linha ${i + 2} do arquivo não está no formato do extrato do Nubank.`);
+    return { data, valor, id, descricao: descricao.slice(0, 500) };
+  });
+}
+// deno-lint-ignore no-explicit-any
+async function classificar(db: any, linhas: Linha[]) {
+  const refs = linhas.map((l) => "nubank:" + l.id);
+  const ja = new Set<string>();
+  for (let i = 0; i < refs.length; i += 300) {
+    const pedaco = refs.slice(i, i + 300);
+    const [a, b] = await Promise.all([
+      db.from("fin_lancamentos").select("ref_banco").in("ref_banco", pedaco.flatMap((r) => [r, r + ":rend"])),
+      db.from("fin_reserva_mov").select("ref_banco").in("ref_banco", pedaco),
+    ]);
+    for (const x of [...(a.data || []), ...(b.data || [])]) ja.add(String(x.ref_banco).replace(/:rend$/, ""));
+  }
+  const [cats, regras, hist, movs] = await Promise.all([
+    db.from("fin_categorias").select("id,nome,tipo").then((r: any) => r.data || []),
+    db.from("fin_regras").select("padrao,tipo,categoria_id").eq("ativo", true).order("ordem").then((r: any) => r.data || []),
+    todos(() => db.from("fin_lancamentos").select("descricao,tipo,categoria_id").is("apagado_em", null).not("categoria_id", "is", null)),
+    db.from("fin_reserva_mov").select("tipo,reserva_id").eq("ajuste", false).is("apagado_em", null).order("data", { ascending: false }).limit(50).then((r: any) => r.data || []),
+  ]);
+  const duvida = (t: string) => cats.find((c: any) => c.tipo === t && /em d[uú]vida/i.test(c.nome))?.id || null;
+  const naoConta = new Set(cats.filter((c: any) => /em d[uú]vida/i.test(c.nome)).map((c: any) => c.id));
+  const contagem = new Map<string, Map<string, number>>();
+  for (const h of hist as any[]) {
+    if (naoConta.has(h.categoria_id)) continue;
+    const k = h.tipo + "|" + chave(h.descricao || ""), m = contagem.get(k) || new Map();
+    m.set(h.categoria_id, (m.get(h.categoria_id) || 0) + 1); contagem.set(k, m);
+  }
+  const reservaPadrao = (t: string) => movs.find((m: any) => m.tipo === t)?.reserva_id || null;
+  return linhas.map((l) => {
+    const ref = "nubank:" + l.id, valor = Math.abs(l.valor), base = { ref, id: l.id, data: l.data, valor, ja: ja.has(ref) };
+    if (/\bRDB\b/i.test(l.descricao) && /^(aplica|resgate)/i.test(l.descricao)) {
+      const tipo = l.valor < 0 ? "aplicacao" : "resgate";
+      return { ...base, kind: "mov", tipo, descricao: l.descricao.slice(0, 300), reserva_id: reservaPadrao(tipo), como: "caixinha" };
+    }
+    const tipo = l.valor > 0 ? "entrada" : "saida";
+    let categoria_id: string | null = null, como = "duvida";
+    for (const r of regras as any[]) {
+      if (r.tipo !== tipo) continue;
+      try { if (new RegExp(r.padrao, "i").test(l.descricao)) { categoria_id = r.categoria_id; como = "regra"; break; } } catch { /* regra inválida */ }
+    }
+    if (!categoria_id) {
+      const k = chave(l.descricao);  // só compara quando há um nome (descrição genérica como "Transferência enviada pelo Pix" não serve)
+      const m = k.includes(" - ") ? contagem.get(tipo + "|" + k) : undefined;
+      if (m) { categoria_id = [...m.entries()].sort((a, b) => b[1] - a[1])[0][0]; como = "historico"; }
+    }
+    if (!categoria_id) categoria_id = duvida(tipo);
+    return { ...base, kind: "lanc", tipo, descricao: curta(l.descricao), categoria_id, como };
+  });
 }
 
 const txt = (v: unknown, max = 500) => { const s = String(v ?? "").trim(); return s ? s.slice(0, max) : null; };
@@ -89,10 +159,43 @@ Deno.serve(async (req) => {
         todos(() => db.from("fin_reserva_mov").select("id,reserva_id,tipo,descricao,valor,data,competencia,status,ajuste").is("apagado_em", null).order("data", { ascending: false })),
         db.from("fin_config").select("chave,valor").then((r: any) => Object.fromEntries((r.data || []).map((x: any) => [x.chave, x.valor]))),
       ]);
-      return resp({ eu: { email: quem.email, nome: quem.nome, nivel: quem.nivel }, categorias, bancos, reservas, fixas, fixas_mes, lancamentos, movs, config });
+      const { data: pi } = await db.from("acessos").select("nivel").eq("email", quem.email).eq("area", "financeiro_importar").maybeSingle();
+      return resp({ eu: { email: quem.email, nome: quem.nome, nivel: quem.nivel, importa: pi?.nivel === "editar" }, categorias, bancos, reservas, fixas, fixas_mes, lancamentos, movs, config });
     }
 
     if (!podeEditar) return resp({ erro: "Você só tem acesso para ver o financeiro." }, 403);
+
+    if (b.acao === "importar_previa" || b.acao === "importar") {
+      const { data: pi } = await db.from("acessos").select("nivel").eq("email", quem.email).eq("area", "financeiro_importar").maybeSingle();
+      if (pi?.nivel !== "editar") return resp({ erro: "Só quem cuida do financeiro pode importar extratos." }, 403);
+      const itens = await classificar(db, linhasOk(b.linhas));
+      if (b.acao === "importar_previa") return resp({ itens });
+      const esc = (b.escolhas && typeof b.escolhas === "object") ? b.escolhas : {};
+      const cats = new Map(((await db.from("fin_categorias").select("id,tipo")).data || []).map((c: any) => [c.id, c.tipo]));
+      const res = new Set(((await db.from("fin_reservas").select("id")).data || []).map((r: any) => r.id));
+      const rend = ((await db.from("fin_categorias").select("id").eq("tipo", "entrada").eq("nome", "Rendimentos").maybeSingle()).data || {}).id || null;
+      const banco = ((await db.from("fin_bancos").select("id").eq("nome", "NuBank").maybeSingle()).data || {}).id || null;
+      const quemGrava = { criado_por: autor + " (extrato)", atualizado_por: autor + " (extrato)" };
+      const L: any[] = [], M: any[] = [];
+      for (const it of itens as any[]) {
+        if (it.ja) continue;
+        const e = esc[it.ref] || {}, comp = it.data.slice(0, 7);
+        if (it.kind === "mov") {
+          const reserva_id = uuid(e.reserva_id) && res.has(e.reserva_id) ? e.reserva_id : it.reserva_id;
+          if (!reserva_id) throw new Error(`!Escolha a caixinha do lançamento de ${it.data.split("-").reverse().join("/")}.`);
+          const r = it.tipo === "resgate" ? Math.min(valorOk(e.rendimento) || 0, it.valor) : 0;
+          M.push({ reserva_id, tipo: it.tipo, descricao: it.descricao, valor: Math.round((it.valor - r) * 100) / 100, data: it.data, competencia: comp, status: "pago", ref_banco: it.ref, ...quemGrava });
+          if (r > 0) L.push({ tipo: "entrada", descricao: "Rendimentos da caixinha", valor: r, data: it.data, competencia: comp, status: "pago", categoria_id: rend, banco_id: banco, ref_banco: it.ref + ":rend", ...quemGrava });
+        } else {
+          const c = uuid(e.categoria_id) && cats.get(e.categoria_id) === it.tipo ? e.categoria_id : it.categoria_id;
+          L.push({ tipo: it.tipo, descricao: it.descricao, valor: it.valor, data: it.data, competencia: comp, status: "pago", categoria_id: c, banco_id: banco, ref_banco: it.ref, ...quemGrava });
+        }
+      }
+      let nl = 0, nm = 0;
+      if (L.length) { const { data: d, error } = await db.from("fin_lancamentos").upsert(L, { onConflict: "ref_banco", ignoreDuplicates: true }).select("id"); if (error) throw error; nl = (d || []).length; }
+      if (M.length) { const { data: d, error } = await db.from("fin_reserva_mov").upsert(M, { onConflict: "ref_banco", ignoreDuplicates: true }).select("id"); if (error) throw error; nm = (d || []).length; }
+      return resp({ ok: true, lancamentos: nl, movimentacoes: nm, ignorados: (itens as any[]).filter((i) => i.ja).length });
+    }
 
     if (b.acao === "salvar_lanc") {
       const i = b.item || {};
@@ -114,9 +217,7 @@ Deno.serve(async (req) => {
         if (!d) return resp({ erro: "Esse lançamento não existe mais." }, 404);
         return resp({ item: d });
       }
-      const { data: d, error } = await db.from("fin_lancamentos").insert({ ...dados, criado_por: autor, atualizado_por: autor }).select(L_CAMPOS).single();
-      if (error) throw error;
-      return resp({ item: d });
+      return resp({ erro: "Lançamentos novos entram só pelo extrato do banco." }, 400);
     }
     if (b.acao === "apagar_lanc" || b.acao === "restaurar_lanc") {
       const { data: d, error } = await db.from("fin_lancamentos")
