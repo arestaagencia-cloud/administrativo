@@ -11,7 +11,7 @@ const CLIENT_ID = "256356066322-476aa8jqbm3o19838bbuob4njl62cahr.apps.googleuser
 const CHAVE_HUB = "1jE8Z7Ew4q1O3lwe1vfJJB1acgvKWvNrSUWuV3Gd14KE";
 const ORIGENS = ["https://hub.arestagencia.com.br", "http://localhost:8813"];
 const STATUS = ["pago", "aguardando", "futuro"];
-const L_CAMPOS = "id,tipo,descricao,valor,data,competencia,status,categoria_id,banco_id,obs";
+const L_CAMPOS = "id,tipo,descricao,valor,data,competencia,status,categoria_id,banco_id,obs,saldo_inicial";
 
 function cors(req: Request) {
   const o = req.headers.get("origin") || "";
