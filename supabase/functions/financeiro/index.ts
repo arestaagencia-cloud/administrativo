@@ -86,7 +86,7 @@ Deno.serve(async (req) => {
         db.from("fin_fixas").select("id,nome,valor,tipo,ordem,ativo").order("ordem").then((r: any) => r.data || []),
         todos(() => db.from("fin_fixas_mes").select("fixa_id,competencia,feito,lancamento_id")),
         todos(() => db.from("fin_lancamentos").select(L_CAMPOS).is("apagado_em", null).order("data", { ascending: false }).order("id")),
-        todos(() => db.from("fin_reserva_mov").select("id,reserva_id,tipo,descricao,valor,data,competencia,status").is("apagado_em", null).order("data", { ascending: false })),
+        todos(() => db.from("fin_reserva_mov").select("id,reserva_id,tipo,descricao,valor,data,competencia,status,ajuste").is("apagado_em", null).order("data", { ascending: false })),
         db.from("fin_config").select("chave,valor").then((r: any) => Object.fromEntries((r.data || []).map((x: any) => [x.chave, x.valor]))),
       ]);
       return resp({ eu: { email: quem.email, nome: quem.nome, nivel: quem.nivel }, categorias, bancos, reservas, fixas, fixas_mes, lancamentos, movs, config });
@@ -137,7 +137,7 @@ Deno.serve(async (req) => {
       const q = i.id
         ? db.from("fin_reserva_mov").update({ ...dados, atualizado_por: autor, atualizado_em: agora() }).eq("id", String(i.id)).is("apagado_em", null)
         : db.from("fin_reserva_mov").insert({ ...dados, criado_por: autor, atualizado_por: autor });
-      const { data: d, error } = await q.select("id,reserva_id,tipo,descricao,valor,data,competencia,status").maybeSingle();
+      const { data: d, error } = await q.select("id,reserva_id,tipo,descricao,valor,data,competencia,status,ajuste").maybeSingle();
       if (error) throw error;
       return d ? resp({ item: d }) : resp({ erro: "Movimentação não encontrada" }, 404);
     }
