@@ -79,7 +79,7 @@ Deno.serve(async (req) => {
 
   try {
     if (b.acao === "listar") {
-      const [categorias, bancos, reservas, fixas, fixas_mes, lancamentos, movs] = await Promise.all([
+      const [categorias, bancos, reservas, fixas, fixas_mes, lancamentos, movs, config] = await Promise.all([
         db.from("fin_categorias").select("id,nome,tipo,ativo").order("nome").then((r: any) => r.data || []),
         db.from("fin_bancos").select("id,nome,ativo").order("nome").then((r: any) => r.data || []),
         db.from("fin_reservas").select("id,nome,meta,ativo").order("nome").then((r: any) => r.data || []),
@@ -87,8 +87,9 @@ Deno.serve(async (req) => {
         todos(() => db.from("fin_fixas_mes").select("fixa_id,competencia,feito,lancamento_id")),
         todos(() => db.from("fin_lancamentos").select(L_CAMPOS).is("apagado_em", null).order("data", { ascending: false }).order("id")),
         todos(() => db.from("fin_reserva_mov").select("id,reserva_id,tipo,descricao,valor,data,competencia,status").is("apagado_em", null).order("data", { ascending: false })),
+        db.from("fin_config").select("chave,valor").then((r: any) => Object.fromEntries((r.data || []).map((x: any) => [x.chave, x.valor]))),
       ]);
-      return resp({ eu: { email: quem.email, nome: quem.nome, nivel: quem.nivel }, categorias, bancos, reservas, fixas, fixas_mes, lancamentos, movs });
+      return resp({ eu: { email: quem.email, nome: quem.nome, nivel: quem.nivel }, categorias, bancos, reservas, fixas, fixas_mes, lancamentos, movs, config });
     }
 
     if (!podeEditar) return resp({ erro: "Você só tem acesso para ver o financeiro." }, 403);
