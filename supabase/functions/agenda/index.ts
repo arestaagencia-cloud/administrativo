@@ -33,9 +33,9 @@ async function quemE(token: string) {
   const H = { Authorization: `Bearer ${token}` };
   const ch = await fetch(`https://www.googleapis.com/drive/v3/files/${CHAVE_HUB}?fields=id&supportsAllDrives=true`, { headers: H });
   if (!ch.ok) return null;
-  const ab = await fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)", { headers: H });
+  const ab = await fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName,photoLink)", { headers: H });
   const u = ab.ok ? (await ab.json()).user || {} : {};
-  return { email: String(u.emailAddress || "").toLowerCase(), nome: u.displayName || "" };
+  return { email: String(u.emailAddress || "").toLowerCase(), nome: u.displayName || "", foto: u.photoLink || "" };
 }
 
 const txt = (v: unknown, max = 2000) => {
@@ -72,6 +72,25 @@ function prazoPadrao(base: string, n = PRAZO_DIAS) {
     if (w && w < 6 && !feriados(t.getUTCFullYear()).has(isoD(t))) k++;
   }
   return isoD(t);
+}
+
+// Guarda a foto do Google de quem entrou. Se o e-mail ainda não está na lista de pessoas, liga pelo primeiro nome
+// (só quando há exatamente uma pessoa ativa, sem e-mail, com esse nome).
+const semAcento = (x: string) => x.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+// deno-lint-ignore no-explicit-any
+async function guardarFoto(db: any, quem: { email: string; nome: string; foto: string }) {
+  if (!quem.email) return;
+  const { data: ps } = await db.from("pessoas").select("nome,email,foto,ativo");
+  const lista = (ps || []) as { nome: string; email: string | null; foto: string | null; ativo: boolean }[];
+  const minha = lista.find((p) => (p.email || "").toLowerCase() === quem.email);
+  if (minha) {
+    if (quem.foto && minha.foto !== quem.foto) await db.from("pessoas").update({ foto: quem.foto }).eq("nome", minha.nome);
+    return;
+  }
+  const primeiro = semAcento((quem.nome || "").split(/\s+/)[0] || "");
+  if (!primeiro) return;
+  const cand = lista.filter((p) => p.ativo && !p.email && semAcento(p.nome.split(/\s+/)[0]) === primeiro);
+  if (cand.length === 1) await db.from("pessoas").update({ email: quem.email, foto: quem.foto || null }).eq("nome", cand[0].nome);
 }
 
 function limpar(i: Record<string, unknown>) {
@@ -119,7 +138,8 @@ Deno.serve(async (req) => {
         itens.push(...(d || []));
         if (!d || d.length < 1000) break;
       }
-      const { data: pessoas } = await db.from("pessoas").select("nome,email,ativo,ordem").order("ordem").order("nome");
+      try { await guardarFoto(db, quem); } catch (_) { /* foto é detalhe: não impede a agenda */ }
+      const { data: pessoas } = await db.from("pessoas").select("nome,email,ativo,ordem,foto").order("ordem").order("nome");
       return resp({ itens, pessoas: pessoas || [], eu: quem });
     }
     if (b.acao === "salvar") {
